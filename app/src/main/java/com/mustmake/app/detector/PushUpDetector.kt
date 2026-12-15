@@ -8,33 +8,28 @@ import kotlin.math.max
  */
 class PushUpDetector(
     thresholds: DetectorThresholds = DetectorConfigs.PUSH_UP_THRESHOLDS,
-    mode: DetectionMode = DetectionMode.FORGIVING,
-    private val frontView: Boolean = false
+    mode: DetectionMode = DetectionMode.FORGIVING
 ) : RepDetector(
     thresholds = DetectorConfigs.detectionThresholds(thresholds, mode, "starting"),
     initialLabel = "Get set.",
     lostTrackingLabel = "Can't see arm."
 ) {
     private var startShoulderWristY: Double? = null
-    private var startArmLength: Double? = null
     private var expectedSideCount: Int? = null
 
     private data class SideSample(
         val angle: Double,
         val shoulderWristY: Double,
-        val confidence: Double = 1.0,
-        val armLength: Double = 0.0
+        val confidence: Double
     )
 
     override fun resetMovement() {
         super.resetMovement()
         startShoulderWristY = null
-        startArmLength = null
         expectedSideCount = null
     }
 
     override fun update(landmarks: List<PoseLandmark>?, nowMs: Long): DetectorResult {
-        if (frontView) return updateFrontView(landmarks, nowMs)
 
         val t = thresholds
         val requiredGroups = DetectorConfigs.EXERCISE_LANDMARK_REQUIREMENTS.getValue("push-ups").side
@@ -67,7 +62,6 @@ class PushUpDetector(
         if (validSides.isEmpty()) {
             if (loseTracking(nowMs)) {
                 startShoulderWristY = null
-                startArmLength = null
                 expectedSideCount = null
             }
             return result(filteredAngle)
@@ -101,16 +95,14 @@ class PushUpDetector(
         rawAngle: Double,
         currentShoulderWristY: Double,
         sideCount: Int,
-        nowMs: Long,
-        armLength: Double? = null
+        nowMs: Long
     ): DetectorResult {
         val t = thresholds
         resumeTracking(nowMs)
         val angle = Geometry.smoothedAngle(filteredAngle, rawAngle).also { filteredAngle = it }
         val baseline = startShoulderWristY
-        val denom = max(startArmLength ?: armLength ?: 1.0, Geometry.MIN_SEGMENT_LENGTH)
         val hasRealChestDrop = baseline == null ||
-            (baseline - currentShoulderWristY) / denom >= t.minShoulderDropRatio * t.movementScale
+            (baseline - currentShoulderWristY) >= t.minShoulderDropRatio * t.movementScale
 
         when (state) {
             "unknown" -> {
@@ -119,7 +111,6 @@ class PushUpDetector(
                     holdTransition("starting", nowMs, t.establishMs) {
                         state = "starting"
                         startShoulderWristY = currentShoulderWristY
-                        startArmLength = armLength
                         expectedSideCount = sideCount
                     }
                 } else {
@@ -134,7 +125,6 @@ class PushUpDetector(
                     } else {
                         max(baseline * 0.9 + currentShoulderWristY * 0.1, currentShoulderWristY)
                     }
-                    startArmLength = armLength
                     state = "starting"
                     clearPending()
                 } else if (angle <= t.bottom && hasRealChestDrop) {
@@ -157,7 +147,6 @@ class PushUpDetector(
                         holdTransition("starting", nowMs, t.returnMs) {
                             state = "starting"
                             startShoulderWristY = currentShoulderWristY
-                            startArmLength = armLength
                             completeRep(nowMs)
                         }
                     }
@@ -173,48 +162,5 @@ class PushUpDetector(
         }
 
         return result(angle)
-    }
-
-    private fun updateFrontView(landmarks: List<PoseLandmark>?, nowMs: Long): DetectorResult {
-        val t = thresholds
-        val required = DetectorConfigs.EXERCISE_LANDMARK_REQUIREMENTS.getValue("push-ups").front
-        if (!DetectorConfigs.visibleRequirement(landmarks, required, t.visibility)) {
-            if (loseTracking(nowMs)) {
-                startShoulderWristY = null
-                startArmLength = null
-                expectedSideCount = null
-            }
-            return result(filteredAngle)
-        }
-
-        val sides = listOf(Geometry.LEFT, Geometry.RIGHT).map { side ->
-            val shoulder = landmarks!![side.shoulder]
-            val elbow = landmarks[side.elbow]
-            val wrist = landmarks[side.wrist]
-            val angle = Geometry.angleAt(shoulder, elbow, wrist) ?: return@map null
-            val lengths = Geometry.armLengths(shoulder, elbow, wrist)
-            if (lengths.upperArm < 0.02) return@map null
-            SideSample(
-                angle = angle,
-                shoulderWristY = wrist.y - shoulder.y,
-                armLength = lengths.total
-            )
-        }
-
-        if (sides.any { it == null } ||
-            abs(sides[0]!!.angle - sides[1]!!.angle) > t.maxSideAngleDifference
-        ) {
-            if (loseTracking(nowMs)) {
-                startShoulderWristY = null
-                expectedSideCount = null
-            }
-            return result(filteredAngle)
-        }
-
-        val validSides = sides.filterNotNull()
-        val rawAngle = validSides.map { it.angle }.average()
-        val currentShoulderWristY = validSides.map { it.shoulderWristY }.average()
-        val currentArmLength = validSides.map { it.armLength }.average()
-        return updateCycle(rawAngle, currentShoulderWristY, 2, nowMs, currentArmLength)
     }
 }

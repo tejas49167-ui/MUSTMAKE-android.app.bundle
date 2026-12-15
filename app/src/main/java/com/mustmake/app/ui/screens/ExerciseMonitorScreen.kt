@@ -22,9 +22,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +33,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,13 +40,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -72,22 +69,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -103,6 +106,10 @@ import com.mustmake.app.detector.DetectionMode
 import com.mustmake.app.detector.ExerciseDetectorFactory
 import com.mustmake.app.detector.PoseLandmark
 import com.mustmake.app.model.ExerciseDefinition
+import com.mustmake.app.model.ManualFieldInputType
+import com.mustmake.app.model.ManualFieldSpec
+import com.mustmake.app.model.WorkoutFormValidator
+import com.mustmake.app.model.WorkoutMode
 import com.mustmake.app.pose.PoseFrameResult
 import com.mustmake.app.pose.PoseLandmarkerHelper
 import com.mustmake.app.ui.theme.InterFontFamily
@@ -110,12 +117,9 @@ import com.mustmake.app.ui.theme.MustMakeColors
 import java.util.concurrent.Executors
 
 private enum class MonitorLifecycle {
-    IDLE,
     INITIALIZING,
-    READY,
     RUNNING,
     FINISHED,
-    SAVED,
     ERROR
 }
 
@@ -131,13 +135,17 @@ private val POSE_CONNECTIONS: List<Pair<Int, Int>> = listOf(
     27 to 29, 29 to 31, 24 to 26, 26 to 28, 28 to 30, 30 to 32
 )
 
-private val SHARED_EXERCISE_FEEDBACK = setOf("Can't see u.", "Get set.", "Nice rep.")
-private val POSITIVE_FEEDBACK_REGEX = Regex("^(Nice rep|Nice jump|Strong form|Great|Perfect)\\b", RegexOption.IGNORE_CASE)
+private fun Context.hasCameraPermission(): Boolean {
+    return ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.CAMERA
+    ) == PackageManager.PERMISSION_GRANTED
+}
 
 private fun feedbackToneFor(message: String): FeedbackTone {
-    return when {
-        message == "Get set." -> FeedbackTone.SETUP
-        POSITIVE_FEEDBACK_REGEX.containsMatchIn(message) -> FeedbackTone.POSITIVE
+    return when (message) {
+        "Get set." -> FeedbackTone.SETUP
+        "Nice rep." -> FeedbackTone.POSITIVE
         else -> FeedbackTone.NEGATIVE
     }
 }
@@ -149,38 +157,9 @@ private fun formatTimeSeconds(totalSeconds: Int): String {
     return "%02d:%02d".format(minutes, seconds)
 }
 
-private fun validateReviewedValue(
-    rawInput: String,
-    exercise: ExerciseDefinition
-): Pair<Int?, String> {
-    val trimmed = rawInput.trim()
-    val parsed = trimmed.toIntOrNull()
-    val min = 1
-    val max = exercise.maxReviewedValue
-    if (trimmed.isEmpty() || parsed == null) {
-        val unit = when {
-            exercise.isPlank -> " sec"
-            exercise.isJumpCount -> " jumps"
-            else -> " reps"
-        }
-        return null to "$min–$max$unit."
-    }
-    if (parsed < min) {
-        return null to "Cannot be zero."
-    }
-    if (parsed > max) {
-        return null to if (exercise.isPlank) {
-            "1–$max sec."
-        } else {
-            "Don't lie, enter truth."
-        }
-    }
-    return parsed to ""
-}
-
 /**
- * Replicates the exercise detail & live MediaPipe AI monitor page from exercise-detail.js,
- * ai-monitor.js, exercise-detail.css, exercise-monitor.css, and pose-rendering.js.
+ * Replicates the exercise detail & live MediaPipe AI monitor / Manual Entry page from
+ * exercise-detail.js, ai-monitor.js, exercise-detail.css, exercise-monitor.css, and pose-rendering.js.
  */
 @Composable
 fun ExerciseMonitorScreen(
@@ -191,12 +170,21 @@ fun ExerciseMonitorScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var selectedMode by remember(exercise.slug) {
+        mutableStateOf(
+            exercise.availableModes.firstOrNull { it == WorkoutMode.AI }
+                ?: exercise.availableModes.firstOrNull()
+                ?: WorkoutMode.MANUAL
+        )
+    }
+    val isAiMode = selectedMode == WorkoutMode.AI
 
     val detector = remember(exercise.slug) {
         ExerciseDetectorFactory.create(
             slug = exercise.slug,
-            mode = DetectionMode.STRICT,
-            frontView = false
+            mode = DetectionMode.STRICT
         )!!
     }
 
@@ -219,13 +207,17 @@ fun ExerciseMonitorScreen(
     var reviewedInput by remember(exercise.slug) { mutableStateOf("0") }
     var correctionError by remember(exercise.slug) { mutableStateOf("") }
 
+    var manualValues by remember(exercise.slug) {
+        mutableStateOf(exercise.manualFields.associate { it.name to "" })
+    }
+    var manualErrors by remember(exercise.slug) {
+        mutableStateOf(exercise.manualFields.associate { it.name to "" })
+    }
+    var manualValidationShown by remember(exercise.slug) { mutableStateOf(false) }
+    var cameraPermissionRequested by remember(exercise.slug) { mutableStateOf(false) }
+
     var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(context.hasCameraPermission())
     }
 
     var lastAnimationAtMs by remember { mutableLongStateOf(Long.MIN_VALUE) }
@@ -252,17 +244,25 @@ fun ExerciseMonitorScreen(
     }
 
     fun setExerciseFeedback(message: String) {
-        if (message == "Nice jump.") {
-            setFeedback("Nice rep.")
-            return
-        }
-        if (message.startsWith("Can't see ") || SHARED_EXERCISE_FEEDBACK.contains(message)) {
+        if (message.startsWith("Can't see ") || message == "Get set." || message == "Nice rep.") {
             setFeedback(message)
-            return
-        }
-        if (feedbackText.startsWith("Can't see ")) {
+        } else if (feedbackText.startsWith("Can't see ")) {
             setFeedback("Get set.")
         }
+    }
+
+    fun syncAndPausePlank() {
+        if (exercise.isPlank) {
+            detector.pause()
+            elapsedMs = detector.elapsedMs
+        }
+    }
+
+    fun setMonitorError(message: String, cameraStatus: String = "Camera off") {
+        lifecycleState = MonitorLifecycle.ERROR
+        statusText = message
+        cameraStatusText = cameraStatus
+        setFeedback(message)
     }
 
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -296,7 +296,7 @@ fun ExerciseMonitorScreen(
     }
 
     fun handlePoseFrame(frameResult: PoseFrameResult) {
-        if (lifecycleState != MonitorLifecycle.RUNNING || pausedInBackground) return
+        if (!isAiMode || lifecycleState != MonitorLifecycle.RUNNING || pausedInBackground) return
         val now = SystemClock.uptimeMillis()
 
         if (frameResult.imageWidth > 0 && frameResult.imageHeight > 0) {
@@ -339,7 +339,7 @@ fun ExerciseMonitorScreen(
     }
 
     fun bindCameraIfReady(provider: ProcessCameraProvider, previewView: PreviewView, helper: PoseLandmarkerHelper) {
-        if (lifecycleState == MonitorLifecycle.FINISHED || lifecycleState == MonitorLifecycle.SAVED) {
+        if (!isAiMode || lifecycleState == MonitorLifecycle.FINISHED) {
             return
         }
         val resolutionSelector = ResolutionSelector.Builder()
@@ -376,10 +376,7 @@ fun ExerciseMonitorScreen(
             maybeTransitionToRunning()
         } catch (_: Throwable) {
             cameraConnected = false
-            cameraStatusText = "Camera off"
-            lifecycleState = MonitorLifecycle.ERROR
-            statusText = "Camera unavailable."
-            setFeedback("Camera unavailable.")
+            setMonitorError("Camera unavailable.")
         }
     }
 
@@ -388,25 +385,32 @@ fun ExerciseMonitorScreen(
     ) { granted ->
         hasCameraPermission = granted
         if (!granted) {
-            lifecycleState = MonitorLifecycle.ERROR
-            statusText = "Allow camera access."
-            cameraStatusText = "Camera off"
-            setFeedback("Allow camera access.")
+            setMonitorError("Allow camera access.")
         }
     }
 
-    LaunchedEffect(exercise.slug) {
-        if (!hasCameraPermission) {
-            lifecycleState = MonitorLifecycle.INITIALIZING
-            statusText = "Starting AI."
-            cameraStatusText = "Connecting…"
-            setFeedback("Allow camera.")
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+    LaunchedEffect(exercise.slug, selectedMode) {
+        if (isAiMode) {
+            val granted = context.hasCameraPermission()
+            hasCameraPermission = granted
+            if (!granted) {
+                if (!cameraPermissionRequested) {
+                    cameraPermissionRequested = true
+                    lifecycleState = MonitorLifecycle.INITIALIZING
+                    statusText = "Starting AI."
+                    cameraStatusText = "Connecting…"
+                    setFeedback("Allow camera.")
+                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                } else {
+                    setMonitorError("Allow camera access.")
+                }
+            }
         }
     }
 
     // Keep screen awake during active camera tracking, release when stopped or exited.
-    val keepScreenOn = hasCameraPermission &&
+    val keepScreenOn = isAiMode &&
+        hasCameraPermission &&
         (lifecycleState == MonitorLifecycle.INITIALIZING || lifecycleState == MonitorLifecycle.RUNNING) &&
         !pausedInBackground
     DisposableEffect(keepScreenOn) {
@@ -421,9 +425,9 @@ fun ExerciseMonitorScreen(
         }
     }
 
-    // Initialize MediaPipe PoseLandmarker and CameraX when permission is granted.
-    DisposableEffect(hasCameraPermission, exercise.slug) {
-        if (!hasCameraPermission) {
+    // Initialize MediaPipe PoseLandmarker and CameraX when AI mode is active and permission is granted.
+    DisposableEffect(hasCameraPermission, exercise.slug, selectedMode) {
+        if (!isAiMode || !hasCameraPermission) {
             onDispose { }
         } else {
             lifecycleState = MonitorLifecycle.INITIALIZING
@@ -439,15 +443,9 @@ fun ExerciseMonitorScreen(
                     maybeTransitionToRunning()
                 },
                 onFatalError = { message ->
-                    if (exercise.isPlank) {
-                        detector.pause()
-                        elapsedMs = detector.elapsedMs
-                    }
+                    syncAndPausePlank()
                     releaseCameraAndLandmarker()
-                    lifecycleState = MonitorLifecycle.ERROR
-                    statusText = message
-                    setFeedback(message)
-                    cameraStatusText = "Tracking stopped"
+                    setMonitorError(message = message, cameraStatus = "Tracking stopped")
                 }
             )
             landmarkerHelperRef = helper
@@ -463,15 +461,16 @@ fun ExerciseMonitorScreen(
                         bindCameraIfReady(provider, previewView, helper)
                     }
                 } catch (_: Throwable) {
-                    cameraStatusText = "Camera off"
-                    lifecycleState = MonitorLifecycle.ERROR
-                    statusText = "Camera unavailable."
-                    setFeedback("Camera unavailable.")
+                    setMonitorError("Camera unavailable.")
                 }
             }
             cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
 
             onDispose {
+                if (lifecycleState == MonitorLifecycle.RUNNING) {
+                    syncAndPausePlank()
+                }
+                pausedInBackground = false
                 releaseCameraAndLandmarker()
             }
         }
@@ -485,8 +484,9 @@ fun ExerciseMonitorScreen(
     }
 
     // Background / foreground pause behavior matching monitor/session-state.js.
-    DisposableEffect(lifecycleOwner, hasCameraPermission, exercise.slug) {
+    DisposableEffect(lifecycleOwner, hasCameraPermission, exercise.slug, selectedMode) {
         val observer = LifecycleEventObserver { _, event ->
+            if (!isAiMode) return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     if (lifecycleState == MonitorLifecycle.INITIALIZING ||
@@ -494,6 +494,8 @@ fun ExerciseMonitorScreen(
                     ) {
                         pausedInBackground = true
                         latestLandmarks = null
+                        imageAnalysisRef?.clearAnalyzer()
+                        imageAnalysisRef = null
                         cameraProviderRef?.unbindAll()
                         cameraConnected = false
                         cameraStatusText = "Camera off"
@@ -507,7 +509,11 @@ fun ExerciseMonitorScreen(
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (pausedInBackground && hasCameraPermission &&
+                    val granted = context.hasCameraPermission()
+                    if (granted != hasCameraPermission) {
+                        hasCameraPermission = granted
+                    }
+                    if (pausedInBackground && granted &&
                         (lifecycleState == MonitorLifecycle.RUNNING ||
                             lifecycleState == MonitorLifecycle.INITIALIZING)
                     ) {
@@ -533,15 +539,11 @@ fun ExerciseMonitorScreen(
     }
 
     fun finishSession() {
-        val canFinish = lifecycleState == MonitorLifecycle.READY ||
-            lifecycleState == MonitorLifecycle.RUNNING ||
+        val canFinish = lifecycleState == MonitorLifecycle.RUNNING ||
             (lifecycleState == MonitorLifecycle.ERROR && sessionStarted)
         if (!canFinish) return
 
-        if (exercise.isPlank) {
-            detector.pause()
-            elapsedMs = detector.elapsedMs
-        }
+        syncAndPausePlank()
         releaseCameraAndLandmarker()
         val initialVal = if (exercise.isPlank) {
             (elapsedMs / 1000L).toInt().coerceAtLeast(0)
@@ -556,12 +558,31 @@ fun ExerciseMonitorScreen(
     }
 
     fun exitToLibrary() {
+        keyboardController?.hide()
         releaseCameraAndLandmarker()
         onBack()
     }
 
+    fun completeWorkout() {
+        soundCuePlayer.playFinishSound()
+        onShowToast("Great, you have completed workout")
+        exitToLibrary()
+    }
+
+    fun submitManualWorkout() {
+        val errors = WorkoutFormValidator.validateManualForm(
+            values = manualValues,
+            fields = exercise.manualFields
+        )
+        manualErrors = errors
+        manualValidationShown = true
+        if (errors.values.all { it.isEmpty() }) {
+            completeWorkout()
+        }
+    }
+
     BackHandler {
-        if (lifecycleState == MonitorLifecycle.FINISHED) {
+        if (isAiMode && lifecycleState == MonitorLifecycle.FINISHED) {
             showDiscardConfirm = true
         } else {
             exitToLibrary()
@@ -619,22 +640,10 @@ fun ExerciseMonitorScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 200.dp)
-                        .fillMaxWidth()
-                        .aspectRatio(4f / 3f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MustMakeColors.MediaBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = exercise.imageRes),
-                        contentDescription = "${exercise.name} demonstration",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                ExerciseMediaBox(
+                    exercise = exercise,
+                    modifier = Modifier.widthIn(max = 200.dp)
+                )
 
                 Text(
                     text = buildAnnotatedString {
@@ -653,196 +662,193 @@ fun ExerciseMonitorScreen(
                 )
             }
 
-            // .exercise-monitor (exercise-detail.js:131-171, exercise-monitor.css)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // #monitorFeedback
-                val feedbackColor = when (feedbackToneFor(feedbackText)) {
-                    FeedbackTone.POSITIVE -> MustMakeColors.FeedbackPositive
-                    FeedbackTone.SETUP -> MustMakeColors.FeedbackSetup
-                    FeedbackTone.NEGATIVE -> MustMakeColors.FeedbackNegative
-                }
-                val animProgress = feedbackAnim.value
-                Text(
-                    text = feedbackText,
-                    color = feedbackColor,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = 0.35f + 0.65f * animProgress
-                        translationY = (1f - animProgress) * 8.dp.toPx()
-                        val s = 0.97f + 0.03f * animProgress
-                        scaleX = s
-                        scaleY = s
-                    }
-                )
-
-                // .monitor-ai-disclaimer (margin-top: -14px in CSS -> tight spacing under feedback)
-                Text(
-                    text = "For good count keep distance so you cover yourself fully in the frame",
-                    color = MustMakeColors.TextMuted,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp
-                )
-
-                // .monitor-heading -> #monitorStatus
-                val statusDotColor = when (lifecycleState) {
-                    MonitorLifecycle.RUNNING, MonitorLifecycle.SAVED -> MustMakeColors.StatusRunning
-                    MonitorLifecycle.INITIALIZING -> MustMakeColors.StatusInitializing
-                    MonitorLifecycle.ERROR -> MustMakeColors.StatusError
-                    else -> MustMakeColors.TextMuted
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor)
-                    )
-                    Text(
-                        text = statusText,
-                        color = MustMakeColors.TextMuted,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp
-                    )
-                }
-
-                // .monitor-preview-slot -> .monitor-preview (max-height: min(52svh, 480px))
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val maxW = maxWidth
-                    val maxH = maxHeight.coerceAtMost(420.dp)
-                    val safeRatio = previewAspectRatio.coerceIn(0.5f, 2.0f)
-                    val boxWidth = minOf(maxW, maxH * safeRatio)
-                    val boxHeight = boxWidth / safeRatio
-
-                    Box(
-                        modifier = Modifier
-                            .size(width = boxWidth, height = boxHeight)
-                            .then(
-                                if (!hasCameraPermission) {
-                                    Modifier.clickable {
-                                        permissionLauncher.launch(Manifest.permission.CAMERA)
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (hasCameraPermission) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PreviewView(ctx).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                        scaleType = PreviewView.ScaleType.FIT_CENTER
-                                        previewViewRef = this
-                                        val provider = cameraProviderRef
-                                        val helper = landmarkerHelperRef
-                                        if (!pausedInBackground && provider != null && helper != null) {
-                                            bindCameraIfReady(provider, this, helper)
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            PoseOverlayCanvas(
-                                landmarks = latestLandmarks,
-                                imageWidth = frameWidth,
-                                imageHeight = frameHeight,
-                                mirrored = true,
-                                modifier = Modifier.fillMaxSize()
-                            )
+            // .exercise-workout-panel -> .exercise-mode-tabs (exercise-detail.js:259-275, style-after.css:469-490)
+            if (exercise.availableModes.size > 1) {
+                WorkoutModeTabs(
+                    modes = exercise.availableModes,
+                    selectedMode = selectedMode,
+                    onSelectMode = { mode ->
+                        if (lifecycleState != MonitorLifecycle.FINISHED) {
+                            keyboardController?.hide()
+                            selectedMode = mode
                         }
                     }
-                }
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
 
-                // #monitorCameraStatus
-                if (cameraStatusText.isNotBlank()) {
-                    Text(
-                        text = cameraStatusText,
-                        color = MustMakeColors.TextSecondary,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
-                    )
-                }
-
-                // .monitor-controls -> #monitorFinish (.secondary-button)
-                val finishEnabled = lifecycleState == MonitorLifecycle.READY ||
-                    lifecycleState == MonitorLifecycle.RUNNING ||
-                    (lifecycleState == MonitorLifecycle.ERROR && sessionStarted)
-
-                OutlinedButton(
-                    onClick = ::finishSession,
-                    enabled = finishEnabled,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, MustMakeColors.GlassBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MustMakeColors.GlassSubtle,
-                        contentColor = MustMakeColors.TextPrimary,
-                        disabledContainerColor = MustMakeColors.GlassSubtle.copy(alpha = 0.52f),
-                        disabledContentColor = MustMakeColors.TextPrimary.copy(alpha = 0.52f)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .alpha(if (finishEnabled) 1f else 0.52f)
-                ) {
-                    Text(
-                        text = "Finish Session",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp
-                    )
-                }
-
-                // .monitor-stats monitor-stats-single
+            if (isAiMode) {
+                // .exercise-monitor (exercise-detail.js:131-171, exercise-monitor.css)
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (exercise.isPlank) {
+                    // #monitorFeedback
+                    val feedbackColor = when (feedbackToneFor(feedbackText)) {
+                        FeedbackTone.POSITIVE -> MustMakeColors.FeedbackPositive
+                        FeedbackTone.SETUP -> MustMakeColors.FeedbackSetup
+                        FeedbackTone.NEGATIVE -> MustMakeColors.FeedbackNegative
+                    }
+                    val animProgress = feedbackAnim.value
+                    Text(
+                        text = feedbackText,
+                        color = feedbackColor,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = 0.35f + 0.65f * animProgress
+                            translationY = (1f - animProgress) * 8.dp.toPx()
+                            val s = 0.97f + 0.03f * animProgress
+                            scaleX = s
+                            scaleY = s
+                        }
+                    )
+
+                    // .monitor-ai-disclaimer (margin-top: -14px in CSS -> tight spacing under feedback)
+                    Text(
+                        text = "For good count keep distance so you cover yourself fully in the frame",
+                        color = MustMakeColors.TextMuted,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp
+                    )
+
+                    // .monitor-heading -> #monitorStatus
+                    val statusDotColor = when (lifecycleState) {
+                        MonitorLifecycle.RUNNING -> MustMakeColors.StatusRunning
+                        MonitorLifecycle.INITIALIZING -> MustMakeColors.StatusInitializing
+                        MonitorLifecycle.ERROR -> MustMakeColors.StatusError
+                        MonitorLifecycle.FINISHED -> MustMakeColors.TextMuted
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
                         Text(
-                            text = "Correct plank time",
+                            text = statusText,
+                            color = MustMakeColors.TextMuted,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    // .monitor-preview-slot -> .monitor-preview (max-height: min(52svh, 480px))
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val maxW = maxWidth
+                        val maxH = maxHeight.coerceAtMost(420.dp)
+                        val safeRatio = previewAspectRatio.coerceIn(0.5f, 2.0f)
+                        val boxWidth = minOf(maxW, maxH * safeRatio)
+                        val boxHeight = boxWidth / safeRatio
+
+                        Box(
+                            modifier = Modifier
+                                .size(width = boxWidth, height = boxHeight)
+                                .then(
+                                    if (!hasCameraPermission) {
+                                        Modifier.clickable {
+                                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (hasCameraPermission) {
+                                DisposableEffect(Unit) {
+                                    onDispose { previewViewRef = null }
+                                }
+
+                                AndroidView(
+                                    factory = { ctx ->
+                                        PreviewView(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                            scaleType = PreviewView.ScaleType.FIT_CENTER
+                                            previewViewRef = this
+                                            val provider = cameraProviderRef
+                                            val helper = landmarkerHelperRef
+                                            if (!pausedInBackground && provider != null && helper != null) {
+                                                bindCameraIfReady(provider, this, helper)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                PoseOverlayCanvas(
+                                    landmarks = latestLandmarks,
+                                    imageWidth = frameWidth,
+                                    imageHeight = frameHeight,
+                                    mirrored = true,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    // #monitorCameraStatus
+                    if (cameraStatusText.isNotBlank()) {
+                        Text(
+                            text = cameraStatusText,
                             color = MustMakeColors.TextSecondary,
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Normal,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
                         )
+                    }
+
+                    // .monitor-controls -> #monitorFinish (.secondary-button)
+                    val finishEnabled = lifecycleState == MonitorLifecycle.RUNNING ||
+                        (lifecycleState == MonitorLifecycle.ERROR && sessionStarted)
+
+                    MustMakeSecondaryButton(
+                        text = "Finish Session",
+                        onClick = ::finishSession,
+                        enabled = finishEnabled,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        modifier = Modifier.alpha(if (finishEnabled) 1f else 0.52f)
+                    )
+
+                    // .monitor-stats monitor-stats-single
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (exercise.isPlank) {
+                            Text(
+                                text = "Correct plank time",
+                                color = MustMakeColors.TextSecondary,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 11.sp
+                            )
+                        }
                         Text(
-                            text = formatTimeSeconds((elapsedMs / 1000L).toInt()),
-                            color = MustMakeColors.TextPrimary,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 26.sp,
-                            lineHeight = 29.sp,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-                    } else {
-                        Text(
-                            text = rawCount.toString(),
+                            text = if (exercise.isPlank) {
+                                formatTimeSeconds((elapsedMs / 1000L).toInt())
+                            } else {
+                                rawCount.toString()
+                            },
                             color = MustMakeColors.TextPrimary,
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.SemiBold,
@@ -852,28 +858,44 @@ fun ExerciseMonitorScreen(
                         )
                     }
                 }
+            } else {
+                ManualEntrySection(
+                    fields = exercise.manualFields,
+                    values = manualValues,
+                    errors = manualErrors,
+                    onValueChange = { field, updated ->
+                        manualValues = manualValues + (field.name to updated)
+                        if (manualValidationShown || !manualErrors[field.name].isNullOrEmpty()) {
+                            manualErrors = manualErrors + (
+                                field.name to WorkoutFormValidator.validateManualField(updated, field)
+                            )
+                        }
+                    },
+                    onDone = ::submitManualWorkout
+                )
             }
         }
     }
 
     // #monitorSummary dialog (exercise-detail.js:172-207, exercise-monitor.css:542-645)
-    if (lifecycleState == MonitorLifecycle.FINISHED) {
+    if (isAiMode && lifecycleState == MonitorLifecycle.FINISHED) {
         ReviewSummaryDialog(
             exercise = exercise,
             value = reviewedInput,
             errorText = correctionError,
             onValueChange = { updated ->
                 reviewedInput = updated
-                val (_, error) = validateReviewedValue(updated, exercise)
+                val (_, error) = WorkoutFormValidator.validateReviewedValue(updated, exercise)
                 correctionError = error
             },
             onDone = {
-                val (validValue, error) = validateReviewedValue(reviewedInput, exercise)
+                val (validValue, error) = WorkoutFormValidator.validateReviewedValue(
+                    reviewedInput,
+                    exercise
+                )
                 correctionError = error
                 if (validValue != null) {
-                    soundCuePlayer.playFinishSound()
-                    onShowToast("Great, you have completed workout")
-                    exitToLibrary()
+                    completeWorkout()
                 }
             },
             onDiscard = {
@@ -990,6 +1012,236 @@ private fun PoseOverlayCanvas(
 }
 
 /**
+ * Mode switcher tabs matching .exercise-mode-tabs in exercise-detail.css & style-after.css:469-490.
+ */
+@Composable
+private fun WorkoutModeTabs(
+    modes: List<WorkoutMode>,
+    selectedMode: WorkoutMode,
+    onSelectMode: (WorkoutMode) -> Unit
+) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(MustMakeColors.GlassBorder)
+                .align(Alignment.BottomCenter)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            modes.forEach { mode ->
+                val isSelected = mode == selectedMode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .semantics { selected = isSelected }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelectMode(mode) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = mode.label,
+                        color = if (isSelected) MustMakeColors.Accent else MustMakeColors.TextSecondary,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(MustMakeColors.Accent)
+                                .align(Alignment.BottomCenter)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Manual entry workout form matching renderManualMode in exercise-detail.js:105-121
+ * and .exercise-workout-form in exercise-detail.css & style-after.css:492-505.
+ */
+@Composable
+private fun ManualEntrySection(
+    fields: List<ManualFieldSpec>,
+    values: Map<String, String>,
+    errors: Map<String, String>,
+    onValueChange: (ManualFieldSpec, String) -> Unit,
+    onDone: () -> Unit
+) {
+    val focusRequesters = remember(fields) { List(fields.size) { FocusRequester() } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useTwoColumns = fields.size > 1 && maxWidth >= 314.dp
+            val rows = if (useTwoColumns) {
+                fields.withIndex().toList().chunked(2)
+            } else {
+                fields.withIndex().map { listOf(it) }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                rows.forEach { rowFields ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        rowFields.forEach { (index, field) ->
+                            val nextRequester = focusRequesters.getOrNull(index + 1)
+                            MustMakeFormField(
+                                label = field.label,
+                                value = values[field.name].orEmpty(),
+                                errorText = errors[field.name].orEmpty(),
+                                keyboardType = if (field.inputType == ManualFieldInputType.DECIMAL) {
+                                    KeyboardType.Decimal
+                                } else {
+                                    KeyboardType.Number
+                                },
+                                imeAction = if (nextRequester != null) ImeAction.Next else ImeAction.Done,
+                                onImeAction = {
+                                    if (nextRequester != null) {
+                                        nextRequester.requestFocus()
+                                    } else {
+                                        onDone()
+                                    }
+                                },
+                                onValueChange = { onValueChange(field, it) },
+                                modifier = Modifier.weight(1f),
+                                fieldModifier = Modifier.focusRequester(focusRequesters[index])
+                            )
+                        }
+                        if (useTwoColumns && rowFields.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        MustMakePrimaryButton(
+            text = "Done",
+            onClick = onDone,
+            fontSize = 14.sp,
+            minHeight = 48.dp,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+        )
+    }
+}
+
+/**
+ * Shared underlined input field matching .exercise-detail-page .exercise-form-field in style-after.css:492-505.
+ */
+@Composable
+private fun MustMakeFormField(
+    label: String,
+    value: String,
+    errorText: String,
+    keyboardType: KeyboardType,
+    imeAction: ImeAction,
+    onImeAction: () -> Unit,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    fieldModifier: Modifier = Modifier,
+    errorBottomPadding: Dp = 0.dp
+) {
+    var fieldFocused by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            color = MustMakeColors.TextPrimary,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(bottom = 7.dp)
+        )
+
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = imeAction
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { onImeAction() },
+                onDone = { onImeAction() }
+            ),
+            textStyle = TextStyle(
+                color = MustMakeColors.TextPrimary,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 15.sp
+            ),
+            cursorBrush = SolidColor(MustMakeColors.Accent),
+            modifier = fieldModifier
+                .fillMaxWidth()
+                .onFocusChanged { fieldFocused = it.isFocused },
+            decorationBox = { innerTextField ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                            .padding(horizontal = 2.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        innerTextField()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (fieldFocused) 2.dp else 1.dp)
+                            .background(
+                                if (fieldFocused) {
+                                    MustMakeColors.Accent
+                                } else {
+                                    MustMakeColors.GlassBorder
+                                }
+                            )
+                    )
+                }
+            }
+        )
+
+        Text(
+            text = errorText,
+            color = MustMakeColors.FeedbackNegative,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = 11.sp,
+            modifier = Modifier
+                .heightIn(min = 18.dp)
+                .padding(top = 4.dp, bottom = errorBottomPadding)
+        )
+    }
+}
+
+/**
  * Mirrors #monitorSummary dialog from exercise-detail.js:172-207 & exercise-monitor.css:542-645.
  */
 @Composable
@@ -1001,8 +1253,6 @@ private fun ReviewSummaryDialog(
     onDone: () -> Unit,
     onDiscard: () -> Unit
 ) {
-    var fieldFocused by remember { mutableStateOf(false) }
-
     Dialog(
         onDismissRequest = {},
         properties = DialogProperties(
@@ -1039,115 +1289,97 @@ private fun ReviewSummaryDialog(
                     modifier = Modifier.padding(top = 5.dp, bottom = 12.dp)
                 )
 
-                Text(
-                    text = exercise.correctionFieldLabel,
-                    color = MustMakeColors.TextPrimary,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(bottom = 7.dp)
-                )
-
-                BasicTextField(
+                MustMakeFormField(
+                    label = exercise.correctionFieldLabel,
                     value = value,
+                    errorText = errorText,
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                    onImeAction = onDone,
                     onValueChange = onValueChange,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    textStyle = TextStyle(
-                        color = MustMakeColors.TextPrimary,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 15.sp
-                    ),
-                    cursorBrush = SolidColor(MustMakeColors.Accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { fieldFocused = it.isFocused },
-                    decorationBox = { innerTextField ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 46.dp)
-                                    .padding(horizontal = 2.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                innerTextField()
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(if (fieldFocused) 2.dp else 1.dp)
-                                    .background(
-                                        if (fieldFocused) {
-                                            MustMakeColors.Accent
-                                        } else {
-                                            MustMakeColors.GlassBorder
-                                        }
-                                    )
-                            )
-                        }
-                    }
-                )
-
-                Text(
-                    text = errorText,
-                    color = MustMakeColors.FeedbackNegative,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .heightIn(min = 18.dp)
-                        .padding(top = 4.dp, bottom = 12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    errorBottomPadding = 12.dp
                 )
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    Button(
-                        onClick = onDone,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, MustMakeColors.MainButtonBg),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MustMakeColors.MainButtonBg,
-                            contentColor = MustMakeColors.MainButtonText
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                    ) {
-                        Text(
-                            text = "Done",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp
-                        )
-                    }
+                    MustMakePrimaryButton(
+                        text = "Done",
+                        onClick = onDone
+                    )
 
-                    OutlinedButton(
-                        onClick = onDiscard,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, MustMakeColors.GlassBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MustMakeColors.GlassSubtle,
-                            contentColor = MustMakeColors.TextPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                    ) {
-                        Text(
-                            text = "Discard Session",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp
-                        )
-                    }
+                    MustMakeSecondaryButton(
+                        text = "Discard Session",
+                        onClick = onDiscard
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MustMakePrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 12.sp,
+    minHeight: Dp = 44.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+) {
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, MustMakeColors.MainButtonBg),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MustMakeColors.MainButtonBg,
+            contentColor = MustMakeColors.MainButtonText
+        ),
+        contentPadding = contentPadding,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+    ) {
+        Text(
+            text = text,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = fontSize
+        )
+    }
+}
+
+@Composable
+private fun MustMakeSecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, MustMakeColors.GlassBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = MustMakeColors.GlassSubtle,
+            contentColor = MustMakeColors.TextPrimary,
+            disabledContainerColor = MustMakeColors.GlassSubtle,
+            disabledContentColor = MustMakeColors.TextPrimary
+        ),
+        contentPadding = contentPadding,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+    ) {
+        Text(
+            text = text,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp
+        )
     }
 }

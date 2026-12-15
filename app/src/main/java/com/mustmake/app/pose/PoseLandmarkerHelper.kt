@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.camera.core.ImageProxy
+import androidx.core.graphics.createBitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -22,8 +23,7 @@ import kotlin.math.max
 data class PoseFrameResult(
     val landmarks: List<PoseLandmark>?,
     val imageWidth: Int,
-    val imageHeight: Int,
-    val timestampMs: Long
+    val imageHeight: Int
 )
 
 /**
@@ -33,7 +33,7 @@ data class PoseFrameResult(
 class PoseLandmarkerHelper(
     private val context: Context,
     private val onResult: (PoseFrameResult) -> Unit,
-    private val onInitialized: (Delegate) -> Unit,
+    private val onInitialized: () -> Unit,
     private val onFatalError: (String) -> Unit
 ) {
     companion object {
@@ -60,19 +60,17 @@ class PoseLandmarkerHelper(
             if (closed.get()) return@Thread
             try {
                 createLandmarker(Delegate.GPU)
-                activeDelegate = Delegate.GPU
                 if (!closed.get()) {
                     mainHandler.post {
-                        if (!closed.get()) onInitialized(Delegate.GPU)
+                        if (!closed.get()) onInitialized()
                     }
                 }
             } catch (_: Throwable) {
                 try {
                     createLandmarker(Delegate.CPU)
-                    activeDelegate = Delegate.CPU
                     if (!closed.get()) {
                         mainHandler.post {
-                            if (!closed.get()) onInitialized(Delegate.CPU)
+                            if (!closed.get()) onInitialized()
                         }
                     }
                 } catch (_: Throwable) {
@@ -136,9 +134,9 @@ class PoseLandmarkerHelper(
                 val mpImage = BitmapImageBuilder(uprightBitmap).build()
                 try {
                     landmarker.detectAsync(mpImage, timestampMs)
-                } catch (error: RuntimeException) {
+                } catch (_: RuntimeException) {
                     mpImage.close()
-                    handleRuntimeInferenceFailure(error)
+                    handleRuntimeInferenceFailure()
                 }
             }
         } finally {
@@ -156,7 +154,7 @@ class PoseLandmarkerHelper(
         buffer.rewind()
 
         val baseBitmap = reusableBitmap?.takeIf { it.width == width && it.height == height }
-            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+            ?: createBitmap(width, height).also {
                 reusableBitmap = it
             }
 
@@ -201,8 +199,7 @@ class PoseLandmarkerHelper(
         val frameResult = PoseFrameResult(
             landmarks = mapped,
             imageWidth = inputImage.width,
-            imageHeight = inputImage.height,
-            timestampMs = result.timestampMs()
+            imageHeight = inputImage.height
         )
         mainHandler.post {
             if (!closed.get()) {
@@ -211,11 +208,11 @@ class PoseLandmarkerHelper(
         }
     }
 
-    private fun handleLiveError(error: RuntimeException) {
-        handleRuntimeInferenceFailure(error)
+    private fun handleLiveError(@Suppress("UNUSED_PARAMETER") error: RuntimeException) {
+        handleRuntimeInferenceFailure()
     }
 
-    private fun handleRuntimeInferenceFailure(@Suppress("UNUSED_PARAMETER") error: RuntimeException) {
+    private fun handleRuntimeInferenceFailure() {
         if (closed.get()) return
         val shouldSwitchToCpu = synchronized(lock) {
             if (activeDelegate == Delegate.GPU && !switchingToCpu) {
@@ -231,6 +228,7 @@ class PoseLandmarkerHelper(
                 if (closed.get()) return@Thread
                 try {
                     synchronized(lock) {
+                        if (closed.get()) return@Thread
                         poseLandmarker?.close()
                         poseLandmarker = null
                     }

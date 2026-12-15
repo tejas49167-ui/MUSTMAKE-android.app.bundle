@@ -14,17 +14,14 @@ import com.mustmake.app.R
  */
 object MustMakeColors {
     val PageBg = Color(0xFF101010)          // --page-bg
-    val TopbarBg = Color(0xFF141414)        // --topbar-bg
     val GlassPanel = Color(0xFF181818)      // --glass-panel
     val GlassSubtle = Color(0xFF1D1D1D)     // --glass-subtle
-    val GlassControl = Color(0xFF141414)    // --glass-control
     val GlassBorder = Color(0xFF303030)     // --glass-border
     val TextPrimary = Color(0xFFF2F2F2)     // --text-primary
     val TextSecondary = Color(0xFFB8B8B8)   // --text-secondary
     val TextMuted = Color(0xFF8D8D8D)       // --text-muted
     val TextOnAccent = Color(0xFF101010)    // --text-on-accent
     val Accent = Color(0xFFFFFFFF)          // --accent / --accent-hover
-    val AccentSoft = Color(0x1FFFFFFF)      // --accent-soft: rgba(255,255,255,0.12)
     val Danger = Color(0xFFFF8A80)          // --danger
 
     val MediaBg = Color(0xFF000000)         // .exercise-media background: #000
@@ -48,6 +45,16 @@ object MustMakeColors {
 
     // Dialog backdrop
     val SummaryBackdrop = Color(0xCC000000)
+
+    // Monochrome OLED Access More pill & modal tokens
+    val OledBlack = Color(0xFF000000)
+    val OledPillBorder = Color(0xFF333333)
+    val ModalSurface = Color(0xFF0A0A0A)
+    val ModalBorder = Color(0xFF262626)
+    val ModalHeading = Color(0xFFFFFFFF)
+    val ModalBody = Color(0xFFD4D4D4)
+    val ModalSecondaryAction = Color(0xFFA3A3A3)
+    val ModalPrimaryButtonBg = Color(0xFF141414)
 }
 
 val InterFontFamily = FontFamily(

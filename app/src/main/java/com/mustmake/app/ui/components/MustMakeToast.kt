@@ -37,11 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mustmake.app.ui.theme.InterFontFamily
 import com.mustmake.app.ui.theme.MustMakeColors
-import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
 
 data class ToastMessage(

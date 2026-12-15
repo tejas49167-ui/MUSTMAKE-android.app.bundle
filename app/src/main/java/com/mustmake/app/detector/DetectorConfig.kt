@@ -20,12 +20,10 @@ data class ModeConfig(
 
 data class LandmarkRequirements(
     val side: List<List<Int>> = emptyList(),
-    val front: List<List<Int>> = emptyList(),
     val any: List<List<Int>> = emptyList()
 )
 
 data class DetectorThresholds(
-    val mode: DetectionMode = DetectionMode.FORGIVING,
     val visibility: Double = 0.35,
     val bottomHoldMs: Long = 0L,
     val maxLostFramesGraceMs: Long = 450L,
@@ -51,7 +49,6 @@ data class DetectorThresholds(
     val start: Double = 0.0,
     val active: Double = 0.0,
     val returnAngle: Double = 0.0,
-    val minShoulderRiseRatio: Double = 0.0,
     val name: String = "",
     // Jumping jacks
     val armsDownMax: Double = 0.0,
@@ -75,8 +72,6 @@ data class DetectorThresholds(
  */
 object DetectorConfigs {
     const val MAX_PLANK_DURATION_SECONDS = 360
-    const val DEFAULT_LOST_GRACE_MS = 450L
-    const val DEFAULT_MIN_REP_INTERVAL_MS = 550L
 
     val DETECTION_MODE_CONFIG: Map<DetectionMode, ModeConfig> = mapOf(
         DetectionMode.STRICT to ModeConfig(
@@ -100,12 +95,10 @@ object DetectorConfigs {
             side = listOf(listOf(23, 25, 27), listOf(24, 26, 28))
         ),
         "push-ups" to LandmarkRequirements(
-            side = listOf(listOf(11, 13, 15), listOf(12, 14, 16)),
-            front = listOf(listOf(11, 13, 15, 12, 14, 16))
+            side = listOf(listOf(11, 13, 15), listOf(12, 14, 16))
         ),
         "pull-ups" to LandmarkRequirements(
-            side = listOf(listOf(11, 13, 15), listOf(12, 14, 16)),
-            front = listOf(listOf(11, 13, 15, 12, 14, 16))
+            side = listOf(listOf(11, 13, 15), listOf(12, 14, 16))
         ),
         "biceps-curls" to LandmarkRequirements(
             side = listOf(listOf(11, 13, 15), listOf(12, 14, 16))
@@ -126,8 +119,7 @@ object DetectorConfigs {
             any = listOf(listOf(11, 12, 23, 24, 25, 26, 27, 28))
         ),
         "plank" to LandmarkRequirements(
-            side = listOf(listOf(11, 13, 15, 23, 27), listOf(12, 14, 16, 24, 28)),
-            front = listOf(listOf(11, 13, 15, 23, 27, 12, 14, 16, 24, 28))
+            side = listOf(listOf(11, 13, 15, 23, 27), listOf(12, 14, 16, 24, 28))
         )
     )
 
@@ -201,8 +193,6 @@ object DetectorConfigs {
             establishMs = 120L,
             returnMs = 0L,
             minRepIntervalMs = 600L,
-            maxSideAngleDifference = 35.0,
-            minShoulderRiseRatio = 0.05,
             name = "pull-up"
         ),
         "biceps-curls" to DetectorThresholds(
@@ -268,6 +258,17 @@ object DetectorConfigs {
         }
     }
 
+    private fun adjustPair(
+        first: Double,
+        second: Double,
+        rangeFraction: Double,
+        direction: Double
+    ): Pair<Double, Double> {
+        val sd = sign(first - second)
+        val adj = abs(first - second) * rangeFraction * direction
+        return (first + sd * adj) to (second - sd * adj)
+    }
+
     fun detectionThresholds(
         thresholds: DetectorThresholds,
         mode: DetectionMode,
@@ -276,20 +277,16 @@ object DetectorConfigs {
         val config = DETECTION_MODE_CONFIG.getValue(mode)
         val direction = if (mode == DetectionMode.STRICT) 1.0 else -1.0
 
-        var armsUpMin = thresholds.armsUpMin
-        var armsDownMax = thresholds.armsDownMax
-        if (thresholds.armsUpMin > 0.0 || thresholds.armsDownMax > 0.0) {
-            val adj = abs(thresholds.armsUpMin - thresholds.armsDownMax) * config.rangeFraction * direction
-            armsUpMin += adj
-            armsDownMax -= adj
+        val (armsUpMin, armsDownMax) = if (thresholds.armsUpMin > 0.0 || thresholds.armsDownMax > 0.0) {
+            adjustPair(thresholds.armsUpMin, thresholds.armsDownMax, config.rangeFraction, direction)
+        } else {
+            thresholds.armsUpMin to thresholds.armsDownMax
         }
 
-        var feetOpenMin = thresholds.feetOpenMin
-        var feetClosedMax = thresholds.feetClosedMax
-        if (thresholds.feetOpenMin > 0.0 || thresholds.feetClosedMax > 0.0) {
-            val adj = abs(thresholds.feetOpenMin - thresholds.feetClosedMax) * config.rangeFraction * direction
-            feetOpenMin += adj
-            feetClosedMax -= adj
+        val (feetOpenMin, feetClosedMax) = if (thresholds.feetOpenMin > 0.0 || thresholds.feetClosedMax > 0.0) {
+            adjustPair(thresholds.feetOpenMin, thresholds.feetClosedMax, config.rangeFraction, direction)
+        } else {
+            thresholds.feetOpenMin to thresholds.feetClosedMax
         }
 
         var minFootClearance = thresholds.minFootClearance
@@ -317,28 +314,15 @@ object DetectorConfigs {
         var bottom = thresholds.bottom
 
         when (startKey) {
-            "standing" -> {
-                val sd = sign(thresholds.standing - thresholds.bottom)
-                val adj = abs(thresholds.standing - thresholds.bottom) * config.rangeFraction * direction
-                standing = thresholds.standing + sd * adj
-                bottom = thresholds.bottom - sd * adj
-            }
-            "starting" -> {
-                val sd = sign(thresholds.starting - thresholds.bottom)
-                val adj = abs(thresholds.starting - thresholds.bottom) * config.rangeFraction * direction
-                starting = thresholds.starting + sd * adj
-                bottom = thresholds.bottom - sd * adj
-            }
-            "start" -> {
-                val sd = sign(thresholds.start - thresholds.bottom)
-                val adj = abs(thresholds.start - thresholds.bottom) * config.rangeFraction * direction
-                start = thresholds.start + sd * adj
-                bottom = thresholds.bottom - sd * adj
-            }
+            "standing" -> adjustPair(thresholds.standing, thresholds.bottom, config.rangeFraction, direction)
+                .let { (s, b) -> standing = s; bottom = b }
+            "starting" -> adjustPair(thresholds.starting, thresholds.bottom, config.rangeFraction, direction)
+                .let { (s, b) -> starting = s; bottom = b }
+            "start" -> adjustPair(thresholds.start, thresholds.bottom, config.rangeFraction, direction)
+                .let { (s, b) -> start = s; bottom = b }
         }
 
         return thresholds.copy(
-            mode = mode,
             visibility = maxOf(thresholds.visibility, config.visibilityFloor),
             bottomHoldMs = config.phaseHoldMs,
             maxLostFramesGraceMs = config.trackingGraceMs,

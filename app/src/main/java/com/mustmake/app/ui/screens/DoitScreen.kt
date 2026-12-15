@@ -113,6 +113,31 @@ fun DoitScreen(
 }
 
 /**
+ * Shared 4:3 #000 rounded-12dp exercise demonstration thumbnail.
+ */
+@Composable
+fun ExerciseMediaBox(
+    exercise: ExerciseDefinition,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(4f / 3f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MustMakeColors.MediaBg),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = exercise.imageRes),
+            contentDescription = "${exercise.name} demonstration",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+/**
  * Mirrors .exercise-card in style-after.css:702-713 & style.css:3272-3465:
  * transparent card, 4:3 #000 rounded-12dp media box, centered 15sp Medium title.
  */
@@ -127,21 +152,7 @@ private fun ExerciseGridCard(
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(4f / 3f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MustMakeColors.MediaBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(id = exercise.imageRes),
-                contentDescription = "${exercise.name} demonstration",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        ExerciseMediaBox(exercise = exercise)
 
         Text(
             text = exercise.name,
