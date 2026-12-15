@@ -5,9 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import androidx.core.net.toUri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,7 +74,6 @@ fun AccessMoreButton(
         modifier = modifier
             .clip(CircleShape)
             .background(MustMakeColors.OledBlack)
-            .border(1.dp, MustMakeColors.OledPillBorder, CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
@@ -114,7 +111,6 @@ fun AccessMoreDialog(
                 .widthIn(max = 420.dp)
                 .clip(cardShape)
                 .background(MustMakeColors.ModalSurface)
-                .border(1.dp, MustMakeColors.ModalBorder, cardShape)
                 .padding(22.dp)
         ) {
             Text(
@@ -218,7 +214,6 @@ fun AccessMoreDialog(
                         onDismiss()
                     },
                     shape = CircleShape,
-                    border = BorderStroke(1.dp, MustMakeColors.OledPillBorder),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MustMakeColors.ModalPrimaryButtonBg,
                         contentColor = MustMakeColors.ModalHeading
